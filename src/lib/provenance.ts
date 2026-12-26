@@ -49,10 +49,21 @@ export const CONTEXT_LABELS: Record<DeploymentContext, string> = {
 };
 
 const STORE_PATH = path.join(process.cwd(), "data", "receipts.json");
+const BLOB_PREFIX = "modelclasp/receipts/";
 
 type StoreShape = Record<string, SignedModelclaspReceipt>;
 
-const memoryStore: StoreShape = {};
+const globalScope = globalThis as unknown as { modelclaspReceiptMemory?: StoreShape };
+globalScope.modelclaspReceiptMemory ??= {};
+const memoryStore: StoreShape = globalScope.modelclaspReceiptMemory;
+
+function blobEnabled(): boolean {
+  return Boolean(process.env.BLOB_READ_WRITE_TOKEN);
+}
+
+function blobPath(id: string): string {
+  return BLOB_PREFIX + id + ".json";
+}
 
 function readStore(): StoreShape {
   try {
@@ -74,20 +85,61 @@ function writeStore(store: StoreShape): void {
   }
 }
 
-export function saveReceipt(receipt: SignedModelclaspReceipt): void {
+export async function saveReceipt(receipt: SignedModelclaspReceipt): Promise<void> {
   const store = readStore();
   store[receipt.payload.id] = receipt;
   writeStore(store);
+  if (blobEnabled()) {
+    const { put } = await import("@vercel/blob");
+    await put(blobPath(receipt.payload.id), JSON.stringify(receipt), {
+      access: "private",
+      contentType: "application/json",
+      addRandomSuffix: false,
+      allowOverwrite: true,
+      cacheControlMaxAge: 60,
+    });
+  }
 }
 
-export function getReceipt(id: string): SignedModelclaspReceipt | null {
+export async function getReceipt(id: string): Promise<SignedModelclaspReceipt | null> {
+  if (!/^[A-Za-z0-9]{6,40}$/.test(id)) return null;
   const store = readStore();
-  return store[id] ?? null;
+  if (store[id]) return store[id];
+  if (!blobEnabled()) return null;
+  try {
+    const { get } = await import("@vercel/blob");
+    const result = await get(blobPath(id), { access: "private", useCache: false });
+    if (!result || result.statusCode !== 200 || !result.stream) return null;
+    const text = await new Response(result.stream).text();
+    const receipt = JSON.parse(text) as SignedModelclaspReceipt;
+    memoryStore[id] = receipt;
+    return receipt;
+  } catch {
+    return null;
+  }
 }
 
-export function listLedger(limit = 8): LedgerEntry[] {
-  const store = readStore();
-  return Object.values(store)
+async function readAllReceipts(): Promise<SignedModelclaspReceipt[]> {
+  const store: StoreShape = { ...readStore() };
+  if (blobEnabled()) {
+    try {
+      const { list } = await import("@vercel/blob");
+      const listed = await list({ prefix: BLOB_PREFIX, limit: 100 });
+      const missing = listed.blobs
+        .map((b) => b.pathname.slice(BLOB_PREFIX.length).replace(/\.json$/, ""))
+        .filter((id) => !store[id]);
+      const fetched = await Promise.all(missing.map((id) => getReceipt(id)));
+      for (const receipt of fetched) if (receipt) store[receipt.payload.id] = receipt;
+    } catch {
+      // fall back to the local store
+    }
+  }
+  return Object.values(store);
+}
+
+export async function listLedger(limit = 8): Promise<LedgerEntry[]> {
+  const store = await readAllReceipts();
+  return store
     .sort((a, b) => b.payload.issuedAt.localeCompare(a.payload.issuedAt))
     .slice(0, limit)
     .map((receipt) => ({
@@ -583,7 +635,7 @@ export async function attestModel(input: {
   const payloadSha256 = sha256Hex(canonicalJson(payload));
   const hmacSignature = signHmacHex(payloadSha256);
   const receipt = { payload, payloadSha256, hmacSignature };
-  saveReceipt(receipt);
+  await saveReceipt(receipt);
   return receipt;
 }
 
@@ -625,7 +677,7 @@ export async function verifyReceiptBundle(input: {
   const lookupId = (input.receiptId || input.id || "").trim();
 
   if (!payload && lookupId) {
-    const stored = getReceipt(lookupId);
+    const stored = await getReceipt(lookupId);
     if (!stored) {
       return {
         valid: false,

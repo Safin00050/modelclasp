@@ -166,11 +166,11 @@ async function sourceFor(modelId: string, inspected: InspectedWithManifest): Pro
   };
 }
 
-function sign(payload: ModelclaspReceiptPayload): SignedModelclaspReceipt {
+async function sign(payload: ModelclaspReceiptPayload): Promise<SignedModelclaspReceipt> {
   const payloadSha256 = sha256Hex(canonicalJson(payload));
   const hmacSignature = signHmac(payloadSha256);
   const receipt = { payload, payloadSha256, hmacSignature };
-  saveReceipt(receipt);
+  await saveReceipt(receipt);
   return receipt;
 }
 
@@ -252,7 +252,7 @@ export async function sealDossier(input: {
       counterpartSource: sb.source,
       verdict: buildVerdict(sa.model, sb.model, ia.manifest, ib.manifest),
     };
-    return sign(payload);
+    return await sign(payload);
   }
 
   const inspected = await inspectWithManifest(input.modelId);
@@ -273,5 +273,5 @@ export async function sealDossier(input: {
     dossierKindLabel: "AI Bill of Materials Dossier",
     manifest: inspected.manifest,
   };
-  return sign(payload);
+  return await sign(payload);
 }
