@@ -9,7 +9,7 @@ export async function GET(req: Request) {
   if (!id) {
     return NextResponse.json({ ok: false, error: "Receipt ID is required." }, { status: 400 });
   }
-  const receipt = getReceipt(id);
+  const receipt = await getReceipt(id);
   if (!receipt) {
     return NextResponse.json({ ok: false, error: "No stored receipt matches that ID." }, { status: 404 });
   }
