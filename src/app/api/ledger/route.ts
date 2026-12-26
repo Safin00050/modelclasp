@@ -4,5 +4,5 @@ import { listLedger } from "@/lib/provenance";
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  return NextResponse.json({ ok: true, entries: listLedger(10) });
+  return NextResponse.json({ ok: true, entries: await listLedger(10) });
 }
